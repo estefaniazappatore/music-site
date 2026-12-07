@@ -5,18 +5,20 @@ Newsletter Caffè in cuffia.
 Ogni domenica:
   1. sceglie la prossima playlist (si parte da 10 prima dell'ultima e si va avanti di una);
   2. compone l'email (copertina, testo, uscite della settimana);
-  3. la manda subito come ANTEPRIMA a chi ha l'etichetta "anteprima" su Kit;
-  4. programma l'invio vero a tutti per lunedì alle 7:30 (ora italiana).
+  3. programma l'invio per lunedì alle 7:30 (ora italiana) a tutti gli iscritti Kit
+     (su Kit ci sono solo gli iscritti a Caffè in cuffia).
 
 Uso:
-  python scripts/newsletter.py              -> anteprima + programmazione del lunedì
-  python scripts/newsletter.py --prova      -> solo anteprima, non programma e non avanza
+  python scripts/newsletter.py              -> programmazione del lunedì (nessuna anteprima)
+  python scripts/newsletter.py --prova      -> solo anteprima a chi ha l'etichetta "anteprima",
+                                               non programma e non avanza
   python scripts/newsletter.py --html x.html -> scrive l'email in un file, senza Kit
 
 Testi: scripts/testi/caffe/<numero>.md contiene solo gli stili musicali
 (es. "dal neo soul al jazz elettronico, passando per il lo-fi");
 scripts/testi/album/<id_album>.md contiene due righe sull'album.
-Se un testo manca, l'email parte con una riga automatica e l'anteprima lo segnala.
+Se un testo manca, l'email parte con una riga automatica e il log di GitHub Actions
+lo segnala con un avviso.
 """
 import html
 import json
@@ -174,12 +176,35 @@ def id_etichetta(nome):
     raise SystemExit(f'Etichetta "{nome}" non trovata su Kit')
 
 
-def broadcast(oggetto, anteprima, corpo, send_at, filtro, pubblica):
+def filtro_su(tipo, ident):
+    return [{"all": [{"type": tipo, "ids": [ident]}], "any": None, "none": None}]
+
+
+def broadcast(oggetto, anteprima, corpo, send_at, tipo, ident, pubblica):
+    # tipo=None -> a tutti gli iscritti; altrimenti solo a chi ha quell'etichetta/segmento.
     dati = {"subject": oggetto, "preview_text": anteprima, "description": oggetto, "content": corpo,
             "public": pubblica, "published_at": datetime.now(ROMA).isoformat(), "send_at": send_at}
-    if filtro is not None:
-        dati["subscriber_filter"] = filtro
-    return kit("POST", "/broadcasts", dati)
+    if tipo is None:
+        return kit("POST", "/broadcasts", dati).get("broadcast", {})
+    dati["subscriber_filter"] = filtro_su(tipo, ident)
+    b = kit("POST", "/broadcasts", dati).get("broadcast", {})
+    # Controllo: Kit deve aver salvato proprio quel filtro. Se no, la broadcast si cancella.
+    voci = [v for gruppo in b.get("subscriber_filter") or [] for v in gruppo.get("all") or []]
+    if not any(v.get("type") == tipo and ident in (v.get("ids") or []) for v in voci):
+        if b.get("id"):
+            kit("DELETE", f"/broadcasts/{b['id']}")
+        raise SystemExit(f"Kit non ha salvato il filtro {tipo} {ident} "
+                         f"(ha risposto {b.get('subscriber_filter')}): broadcast cancellata, niente invio.")
+    return b
+
+
+def prossimo_lunedi(ora):
+    """Lunedì alle 7:30 (ora italiana) più vicino nel futuro.
+    Se GitHub fa partire il job in ritardo, dopo mezzanotte, l'invio resta su questo lunedì."""
+    lunedi = (ora + timedelta(days=(7 - ora.weekday()) % 7)).replace(hour=7, minute=30, second=0, microsecond=0)
+    if lunedi <= ora + timedelta(minutes=10):  # margine per far salvare la broadcast a Kit
+        lunedi += timedelta(days=7)
+    return lunedi
 
 
 def main():
@@ -196,24 +221,26 @@ def main():
         print(oggetto, "|", "testi mancanti:", mancanti or "nessuno")
         return
 
-    avviso = ""
-    if mancanti:
-        avviso = ('<div style="background:#fde8f3;padding:14px 18px;font-family:Helvetica,Arial,sans-serif;font-size:14px;color:#17161a">'
-                  "<b>Solo nell'anteprima.</b> Manca il testo per: " + e(", ".join(mancanti)) +
-                  ". Lunedì partirà con una riga automatica, a meno che non lo aggiungi prima.</div>")
-    tag = id_etichetta("anteprima")
     ora = datetime.now(ROMA)
-    broadcast("[Anteprima] " + oggetto, anteprima, corpo.replace("<body style=\"margin:0;padding:0;background:#f4f1ea\">",
-              "<body style=\"margin:0;padding:0;background:#f4f1ea\">" + avviso),
-              (ora + timedelta(minutes=2)).isoformat(),
-              [{"all": [{"type": "tag", "ids": [tag]}], "any": None, "none": None}], False)
-    print("Anteprima inviata:", oggetto)
+    if mancanti:
+        print("::warning::Testi mancanti, lunedì partirà una riga automatica per: " + ", ".join(mancanti))
+
     if "--prova" in args:
+        # Anteprima solo su richiesta (Actions -> Run workflow), a chi ha l'etichetta "anteprima".
+        avviso = ""
+        if mancanti:
+            avviso = ('<div style="background:#fde8f3;padding:14px 18px;font-family:Helvetica,Arial,sans-serif;font-size:14px;color:#17161a">'
+                      "<b>Solo nell'anteprima.</b> Manca il testo per: " + e(", ".join(mancanti)) +
+                      ". Lunedì partirà con una riga automatica, a meno che non lo aggiungi prima.</div>")
+        broadcast("[Anteprima] " + oggetto, anteprima, corpo.replace("<body style=\"margin:0;padding:0;background:#f4f1ea\">",
+                  "<body style=\"margin:0;padding:0;background:#f4f1ea\">" + avviso),
+                  (ora + timedelta(minutes=2)).isoformat(), "tag", id_etichetta("anteprima"), False)
+        print("Anteprima inviata:", oggetto)
         return
 
-    lunedi = (ora + timedelta(days=(7 - ora.weekday()) % 7 or 7)).replace(hour=7, minute=30, second=0, microsecond=0)
-    broadcast(oggetto, anteprima, corpo, lunedi.isoformat(), None, True)
-    print("Programmata per", lunedi.isoformat())
+    lunedi = prossimo_lunedi(ora)
+    broadcast(oggetto, anteprima, corpo, lunedi.isoformat(), None, None, True)
+    print("Programmata per", lunedi.isoformat(), "a tutti gli iscritti")
     st["prossimo"] = p["num"] + 1
     st["ultimo_invio"] = date.today().isoformat()
     STATE_FILE.write_text(json.dumps(st, indent=2))
