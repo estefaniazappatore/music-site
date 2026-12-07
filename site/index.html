@@ -732,7 +732,9 @@ document.querySelectorAll("[data-nl] form").forEach(f=>f.addEventListener("submi
     body.append("email_address",fd.get("email_address"));
     if(fd.get("first_name"))body.append("fields[first_name]",fd.get("first_name"));
     const r=await fetch(`https://app.kit.com/forms/${KIT_FORM}/subscriptions`,{method:"POST",body,headers:{Accept:"application/json"}});
-    if(!r.ok)throw 0; box.classList.add("done");
+    /* Kit risponde 200 anche quando l'iscrizione fallisce ({"status":"failed",...}): conta solo "success" */
+    const j=await r.json().catch(()=>null);
+    if(!r.ok||!j||j.status!=="success")throw 0; box.classList.add("done");
   }catch(err){b.disabled=false;f.querySelector("small").textContent="Qualcosa non ha funzionato. Riprova tra poco.";}
 }));
 
